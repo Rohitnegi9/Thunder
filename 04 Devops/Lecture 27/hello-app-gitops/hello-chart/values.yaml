@@ -1,0 +1,12 @@
+replicaCount: 1
+
+image:
+  repository: adityatandon02/hello-app
+  tag: "v1"
+  pullPolicy: IfNotPresent
+
+service:
+  type: NodePort
+  port: 8080
+  targetPort: 8080
+  nodePort: 30081

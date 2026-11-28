@@ -1,0 +1,8 @@
+apiVersion: v2
+name: hello-chart
+description: Helm chart for Spring Boot Hello Application
+
+type: application
+
+version: 0.1.0
+appVersion: "1.0.0"
