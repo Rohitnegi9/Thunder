@@ -1,0 +1,11 @@
+[
+  { "id": "A1", "zone": "A", "url": "http://localhost:7001" },
+  { "id": "A2", "zone": "A", "url": "http://localhost:7002" },
+  { "id": "A3", "zone": "A", "url": "http://localhost:7003" },
+  { "id": "B1", "zone": "B", "url": "http://localhost:7004" },
+  { "id": "B2", "zone": "B", "url": "http://localhost:7005" },
+  { "id": "B3", "zone": "B", "url": "http://localhost:7006" },
+  { "id": "C1", "zone": "C", "url": "http://localhost:7007" },
+  { "id": "C2", "zone": "C", "url": "http://localhost:7008" },
+  { "id": "C3", "zone": "C", "url": "http://localhost:7009" }
+]

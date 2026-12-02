@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Aman's App: Upload a Lecture</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; }
+    button { padding: 8px 14px; margin-right: 6px; }
+    progress { width: 100%; height: 20px; margin-top: 12px; }
+    #chunks { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0; }
+    .box { width: 26px; height: 26px; border: 1px solid #999; border-radius: 4px; font-size: 11px;
+           display: flex; align-items: center; justify-content: center; }
+    .sending { background: #ffe08a; }  .done { background: #8fd19e; }  .failed { background: #f2a0a0; }
+    pre { background: #f4f4f4; padding: 12px; white-space: pre-wrap; max-height: 300px; overflow: auto; }
+    #watch a { font-size: 20px; font-weight: bold; }            /* ← NEW */
+  </style>
+</head>
+<body>
+  <h1>Upload a lecture</h1>
+  <input type="file" id="file">
+  <button id="upload">Upload</button>
+  <button id="pause">Pause</button>
+  <button id="resume">Resume</button>
+  <progress id="progress" value="0" max="100"></progress>
+  <div id="chunks"></div>
+  <p id="watch"></p>                                            <!-- ← NEW: empty until the video is READY -->
+  <pre id="log">Choose a file, then click Upload.</pre>
+
+  <script>
+    const GATEWAY = 'http://localhost:3000';
+    const PARALLEL = 3;          // chunks uploaded at the same time
+    const RETRIES = 3;           // attempts per chunk before giving up
+
+    let upload = null;           // { file, cloudName, publicId, uploadToken, chunkSize, totalChunks }
+    let controller = null;       // lets us cancel in-flight requests (Pause)
+
+    const log = (text) => {
+      const el = document.getElementById('log');
+      el.textContent += '\n' + text;
+      el.scrollTop = el.scrollHeight;
+    };
+    const box = (n) => document.getElementById('chunk-' + n);
+
+    // SHA-256 of one chunk, in the browser
+    async function sha256Hex(blob) {
+      const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+      return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function drawBoxes(received = []) {
+      const area = document.getElementById('chunks');
+      area.innerHTML = '';
+      for (let n = 0; n < upload.totalChunks; n++) {
+        area.insertAdjacentHTML('beforeend', `<div class="box" id="chunk-${n}">${n}</div>`);
+      }
+      received.forEach((n) => box(n).classList.add('done'));
+      updateProgress();
+    }
+
+    function updateProgress() {
+      const done = document.querySelectorAll('.box.done').length;
+      document.getElementById('progress').value = (done / upload.totalChunks) * 100;
+    }
+
+    // ---------- Upload ONE chunk (with retries) ----------
+    async function uploadChunk(n) {
+      const start = n * upload.chunkSize;
+      const blob = upload.file.slice(start, Math.min(start + upload.chunkSize, upload.file.size));
+      const checksum = await sha256Hex(blob);
+
+      for (let attempt = 1; attempt <= RETRIES; attempt++) {
+        if (controller.signal.aborted) return;
+        box(n).className = 'box sending';
+        try {
+          const res = await fetch(`${GATEWAY}/uploads/${upload.cloudName}/${upload.publicId}/chunks/${n}`, {
+            method: 'PUT',
+            body: blob,
+            headers: { 'X-Upload-Token': upload.uploadToken, 'X-Checksum-SHA256': checksum },
+            signal: controller.signal,
+          });
+          if (res.ok) {
+            box(n).className = 'box done';
+            updateProgress();
+            return;
+          }
+          log(`chunk ${n}: ${res.status} ${(await res.json()).error}`);
+        } catch (error) {
+          if (controller.signal.aborted) { box(n).className = 'box'; return; }
+          log(`chunk ${n}: network error (attempt ${attempt})`);
+        }
+      }
+      box(n).className = 'box failed';
+    }
+
+    // After COMPLETE: ask every 2 seconds until the worker has finished
+    async function waitUntilReady() {
+      let last = '';
+      while (true) {
+        const res = await fetch(`${GATEWAY}/uploads/${upload.cloudName}/${upload.publicId}`, {
+          headers: { 'X-Upload-Token': upload.uploadToken },
+        });
+        const status = await res.json();
+        if (status.status !== last) { log(`Status: ${status.status}`); last = status.status; }
+
+        if (status.status === 'READY') {                        // ← CHANGED
+          log(`Qualities: ${status.renditions.join(', ')}`);
+          // Put the link into the empty <p id="watch">
+          document.getElementById('watch').innerHTML =
+            `<a href="/watch.html?cloud=${upload.cloudName}&id=${upload.publicId}">▶ Watch it</a>`;
+          return;
+        }
+        if (status.status === 'FAILED') return log(`Processing failed: ${status.error}`);
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+
+    // ---------- Upload a list of chunks, PARALLEL at a time, then COMPLETE ----------
+    async function uploadChunks(list) {
+      controller = new AbortController();
+      const queue = [...list];
+      const worker = async () => { while (queue.length && !controller.signal.aborted) await uploadChunk(queue.shift()); };
+      await Promise.all(Array.from({ length: PARALLEL }, worker));
+      if (controller.signal.aborted) return;
+
+      const res = await fetch(`${GATEWAY}/uploads/${upload.cloudName}/${upload.publicId}/complete`, {
+        method: 'POST',
+        headers: { 'X-Upload-Token': upload.uploadToken },
+      });
+      const body = await res.json();
+      if (res.ok) {
+        log(`DONE: ${upload.publicId} is ${body.status}`);
+        sessionStorage.removeItem('upload');
+        await waitUntilReady();
+      } else {
+        log(`Not complete yet, missing chunks: ${body.missing?.join(', ')} (click Resume)`);
+      }
+    }
+
+    // ---------- Button: Upload ----------
+    document.getElementById('upload').onclick = async () => {
+      const file = document.getElementById('file').files[0];
+      if (!file) return alert('Choose a file first');
+      document.getElementById('log').textContent = '';
+      document.getElementById('watch').innerHTML = '';          // ← NEW: remove the previous video's link
+
+      // 1. Ask Aman's server for a signed START url
+      log(`1. Asking Aman's server for permission (${file.size} bytes)`);
+      const permission = await (await fetch('/api/upload-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileSize: file.size }),
+      })).json();
+      if (permission.error) return log('Refused: ' + permission.error);
+
+      // 2. START the upload at the Gateway → get the secret upload token
+      log('2. Starting the upload at the Gateway');
+      const res = await fetch(permission.uploadUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ totalSize: file.size }),
+      });
+      const started = await res.json();
+      if (!res.ok) return log('START failed: ' + started.error);
+
+      upload = { file, ...started };
+      // Remember the upload, so Resume still works after a page refresh
+      const { file: _, ...saved } = upload;
+      sessionStorage.setItem('upload', JSON.stringify({ ...saved, fileName: file.name, fileSize: file.size }));
+
+      log(`3. ${started.totalChunks} chunks of ${started.chunkSize / 1048576} MB, ${PARALLEL} at a time`);
+      drawBoxes();
+      await uploadChunks([...Array(upload.totalChunks).keys()]);
+    };
+
+    // ---------- Button: Pause (simulates the network dropping) ----------
+    document.getElementById('pause').onclick = () => {
+      controller?.abort();
+      log('Paused: in-flight chunks were cut off');
+    };
+
+    // ---------- Button: Resume ----------
+    document.getElementById('resume').onclick = async () => {
+      // After a page refresh: reload the saved upload; the teacher must pick the same file again
+      if (!upload) {
+        const saved = JSON.parse(sessionStorage.getItem('upload') || 'null');
+        const file = document.getElementById('file').files[0];
+        if (!saved) return log('Nothing to resume');
+        if (!file || file.size !== saved.fileSize) return log(`Choose the same file again: ${saved.fileName}`);
+        upload = { ...saved, file };
+      }
+
+      // Ask the Gateway what it already has
+      const res = await fetch(`${GATEWAY}/uploads/${upload.cloudName}/${upload.publicId}`, {
+        headers: { 'X-Upload-Token': upload.uploadToken },
+      });
+      const status = await res.json();
+      if (!res.ok) return log('Cannot resume: ' + status.error);
+
+      log(`Resume: server has ${status.received.length} chunks, sending ${status.missing.length} missing`);
+      drawBoxes(status.received);
+      await uploadChunks(status.missing);
+    };
+  </script>
+</body>
+</html>

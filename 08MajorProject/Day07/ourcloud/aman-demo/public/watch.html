@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Aman's App: Watch a Lecture</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 30px auto; padding: 0 16px; }
+    video { width: 100%; background: #000; border-radius: 8px; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0; }
+    .stats div { background: #f4f4f4; padding: 10px; border-radius: 6px; font-size: 14px; }
+    .stats b { display: block; font-size: 18px; }
+    button { padding: 6px 12px; margin: 4px 4px 0 0; }
+    button.active { background: #222; color: #fff; }
+    pre { background: #f4f4f4; padding: 10px; max-height: 200px; overflow: auto; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Watch a lecture</h1>
+  <p>
+    <input id="cloud" placeholder="cloud name" value="aman-app">
+    <input id="video" placeholder="public id, e.g. vid_3f9a1c2b7d4e" size="30">
+    <button id="load">Play</button>
+  </p>
+  <video id="player" controls></video>
+  <div class="stats">
+    <div>Quality<b id="quality">–</b></div>
+    <div>Network estimate<b id="bandwidth">–</b></div>
+    <div>Buffer ahead<b id="buffer">–</b></div>
+    <div>Segments loaded<b id="loaded">0</b></div>
+  </div>
+  <div id="levels"></div>
+  <pre id="log"></pre>
+
+  <script>
+    const GATEWAY = 'http://localhost:3000';
+    const video = document.getElementById('player');
+    const log = (t) => { const el = document.getElementById('log'); el.textContent = t + '\n' + el.textContent; };
+    let hls = null;
+    let loaded = 0;
+
+    // Fill the boxes from the URL: watch.html?cloud=aman-app&id=vid_...
+    const params = new URLSearchParams(location.search);
+    if (params.get('cloud')) document.getElementById('cloud').value = params.get('cloud');
+    if (params.get('id')) document.getElementById('video').value = params.get('id');
+
+    function play() {
+      const cloud = document.getElementById('cloud').value.trim();
+      const id = document.getElementById('video').value.trim();
+      const url = `${GATEWAY}/play/${cloud}/${id}/master.m3u8`;
+      log('Loading ' + url);
+      if (hls) hls.destroy();
+      loaded = 0;
+
+      if (window.Hls && Hls.isSupported()) {
+        // Chrome, Firefox, Edge: hls.js reads the playlists and does ABR
+        hls = new Hls();
+        hls.loadSource(url);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+          log(`Master playlist: ${data.levels.map((l) => l.height + 'p').join(', ')}`);
+          const box = document.getElementById('levels');
+          box.innerHTML = '<button data-level="-1" class="active">Auto</button>' +
+            data.levels.map((l, i) => `<button data-level="${i}">${l.height}p</button>`).join('');
+          box.querySelectorAll('button').forEach((b) => b.onclick = () => {
+            hls.currentLevel = Number(b.dataset.level);          // -1 = automatic (ABR)
+            box.querySelectorAll('button').forEach((x) => x.classList.toggle('active', x === b));
+          });
+          video.play().catch(() => {});
+        });
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => log(`Switched to ${hls.levels[data.level].height}p`));
+        hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
+          loaded++;
+          log(`GET ${data.frag.relurl}  (${hls.levels[data.frag.level].height}p)`);
+        });
+        hls.on(Hls.Events.ERROR, (_, data) => log(`Error: ${data.details}`));
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        // Safari / iPhone play HLS natively
+        video.src = url;
+        video.play().catch(() => {});
+      } else {
+        log('This browser cannot play HLS');
+      }
+    }
+
+    // Live numbers, twice a second
+    setInterval(() => {
+      if (!hls) return;
+      const level = hls.levels[hls.currentLevel];
+      document.getElementById('quality').textContent = level ? `${level.height}p` : '–';
+      document.getElementById('bandwidth').textContent = (hls.bandwidthEstimate / 1e6).toFixed(1) + ' Mbps';
+      const b = video.buffered;
+      const ahead = b.length ? b.end(b.length - 1) - video.currentTime : 0;
+      document.getElementById('buffer').textContent = ahead.toFixed(1) + ' s';
+      document.getElementById('loaded').textContent = loaded;
+    }, 500);
+
+    document.getElementById('load').onclick = play;
+    if (params.get('id')) play();
+  </script>
+</body>
+</html>

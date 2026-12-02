@@ -1,0 +1,16 @@
+@import "tailwindcss";
+
+html {
+  background: #000;
+  color: #fff;
+  color-scheme: dark;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: #fff;
+  color: #000;
+}
